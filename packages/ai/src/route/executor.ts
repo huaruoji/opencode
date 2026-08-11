@@ -297,7 +297,7 @@ export const classifyHttpFailure = (input: {
   })
 }
 
-const toHttpError = (redactedNames: ReadonlyArray<string | RegExp>) => (error: unknown) => {
+export const mapHttpError = (error: unknown, redactedNames: ReadonlyArray<string | RegExp>) => {
   const transportError = (input: {
     readonly message: string
     readonly kind?: string | undefined
@@ -314,23 +314,35 @@ const toHttpError = (redactedNames: ReadonlyArray<string | RegExp>) => (error: u
       }),
     })
 
-  if (Cause.isTimeoutError(error)) {
-    return transportError({ message: error.message, kind: "Timeout" })
-  }
+  const cause =
+    HttpClientError.isHttpClientError(error) && "cause" in error.reason
+      ? error.reason.cause
+      : error instanceof Error
+        ? error.cause
+        : undefined
+  const code = [cause, error]
+    .map((value) => (typeof value === "object" && value !== null ? Reflect.get(value, "code") : undefined))
+    .find((value): value is string => typeof value === "string")
+  const request = HttpClientError.isHttpClientError(error) && "request" in error ? error.request : undefined
+  const raw = cause instanceof Error ? cause.message : error instanceof Error ? error.message : undefined
+  const detail = raw && request ? redactBody(raw, secretValues(request)) : raw
+  const message = code && detail && !detail.includes(code) ? `${code}: ${detail}` : detail
+
+  if (Cause.isTimeoutError(error) || Cause.isTimeoutError(cause))
+    return transportError({ message: message ?? "HTTP transport timed out", kind: code ?? "Timeout", request })
   if (!HttpClientError.isHttpClientError(error)) {
-    return transportError({ message: error instanceof Error ? error.message : "HTTP transport failed" })
+    return transportError({ message: message ?? "HTTP transport failed", kind: code, request })
   }
-  const request = "request" in error ? error.request : undefined
   if (error.reason._tag === "TransportError") {
     return transportError({
-      message: error.reason.description ?? "HTTP transport failed",
-      kind: error.reason._tag,
+      message: message ?? error.reason.description ?? "HTTP transport failed",
+      kind: code ?? error.reason._tag,
       request,
     })
   }
   return transportError({
-    message: `HTTP transport failed: ${error.reason._tag}`,
-    kind: error.reason._tag,
+    message: message ?? `HTTP transport failed: ${error.reason._tag}`,
+    kind: code ?? error.reason._tag,
     request,
   })
 }
@@ -343,15 +355,16 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
       Effect.gen(function* () {
         const redactedNames = yield* Headers.CurrentRedactedNames
         if (!middleware)
-          return yield* http
-            .execute(request)
-            .pipe(Effect.mapError(toHttpError(redactedNames)), Effect.flatMap(statusError(request, redactedNames)))
+          return yield* http.execute(request).pipe(
+            Effect.mapError((error) => mapHttpError(error, redactedNames)),
+            Effect.flatMap(statusError(request, redactedNames)),
+          )
 
         const response = yield* middleware(request, (input) =>
           http
             .execute(input)
             .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
-        ).pipe(Effect.mapError(toHttpError(redactedNames)))
+        ).pipe(Effect.mapError((error) => mapHttpError(error, redactedNames)))
         return yield* statusError(response.request, redactedNames)(response)
       })
     return Service.of({
