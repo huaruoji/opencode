@@ -6,6 +6,7 @@ import { SessionPrompt } from "../../src/session/prompt"
 import { SessionID, MessageID } from "../../src/session/schema"
 
 const decodeFormat = Schema.decodeUnknownExit(SessionV1.Format)
+const encodeFormat = Schema.encodeExit(SessionV1.Format)
 const decodeUser = Schema.decodeUnknownExit(SessionV1.User)
 const decodeAssistant = Schema.decodeUnknownExit(SessionV1.Assistant)
 
@@ -61,6 +62,31 @@ describe("structured-output.OutputFormat", () => {
       retryCount: -1,
     })
     expect(Exit.isFailure(result)).toBe(true)
+  })
+
+  test("encodes plain json_schema format (DB round-trip)", () => {
+    // Regression for #26929: messages read back from storage are plain JSON
+    // (decode markers are lost after serialization), and encoding them must
+    // not fail with "Expected OutputFormatJsonSchema".
+    const result = encodeFormat({
+      type: "json_schema",
+      schema: { type: "object", properties: { name: { type: "string" } } },
+      retryCount: 2,
+    })
+    expect(Exit.isSuccess(result)).toBe(true)
+  })
+
+  test("encodes json_schema format without retryCount", () => {
+    const result = encodeFormat({
+      type: "json_schema",
+      schema: { type: "object" },
+    })
+    expect(Exit.isSuccess(result)).toBe(true)
+  })
+
+  test("encodes text format", () => {
+    const result = encodeFormat({ type: "text" })
+    expect(Exit.isSuccess(result)).toBe(true)
   })
 })
 
